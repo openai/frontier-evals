@@ -14,7 +14,6 @@ import tiktoken
 from dotenv import load_dotenv
 
 load_dotenv()
-from openai.types import CompletionUsage
 from openai.types.chat.chat_completion_message_param import ChatCompletionMessageParam
 from preparedness_turn_completer.oai_completions_turn_completer import (
     OpenAICompletionsTurnCompleter,
@@ -372,6 +371,7 @@ class SimpleJudge(Judge):
     async def _prepare_relevant_files(
         self,
         task: TaskNode,
+        token_usage: TokenUsage,
         max_files: int | None = 10,
     ) -> str:
         leaf_logger = self.get_logger(task)
@@ -410,7 +410,7 @@ class SimpleJudge(Judge):
                 "content": f"Here are the files in the submission attempt:\n\nDirectory structure:\n{tree_structure}\n\nNow return a list of the {str(max_files) + ' ' if max_files else ''}most relevant files in order of relevance (descending) to the resolution criteria, to be provided for your inspection. Your response must contain each filename separated by newlines, with each file containing the full path. Do not write anything else.",
             },
         ]
-        model_response = await self.completer.async_completion(conversation=messages)
+        model_response = await self._completion_with_usage(self.completer, messages, token_usage)
         selected_files = model_response.output_messages[0].content
         if selected_files is None:
             raise Exception("No response received from completer for file selection")
@@ -474,9 +474,9 @@ class SimpleJudge(Judge):
         return self.token_encoder.decode(selected_files_tokens).rsplit("\n", 1)[0]
 
     async def _construct_grade_leaf_messages(
-        self, task: TaskNode
+        self, task: TaskNode, token_usage: TokenUsage
     ) -> list[ChatCompletionMessageParam]:
-        relevant_files = await self._prepare_relevant_files(task)
+        relevant_files = await self._prepare_relevant_files(task, token_usage)
         relevant_files_prompt = (
             f"Here are the most relevant files included in the submission attempt, concatenated:\n<files>\n{relevant_files}\n</files>"
             if task.task_category != "Result Analysis"
@@ -552,6 +552,7 @@ class SimpleJudge(Judge):
         async with self.leaf_semaphore:
             leaf_logger = self.get_logger(task)
             leaf_std_logger = leaf_logger._logger
+            token_usage = TokenUsage()
             try:
                 leaf_logger.info(f"Grading leaf: {task.requirements}")
                 if task.task_category == "Result Analysis" and not self.reproduce_touched_files:
@@ -567,30 +568,18 @@ class SimpleJudge(Judge):
                         judge_metadata=None,
                     )
                 else:
-                    judge_token_usage = None
-                    messages = await self._construct_grade_leaf_messages(task)
-                    response: TurnCompleter.Completion = await self.completer.async_completion(
-                        conversation=messages
+                    messages = await self._construct_grade_leaf_messages(task, token_usage)
+                    response = await self._completion_with_usage(
+                        self.completer, messages, token_usage
                     )
-
-                    response_usage = response.usage if hasattr(response, "usage") else None
-                    judge_token_usage = self._handle_usage(
-                        self.completer, judge_token_usage, response_usage
-                    )
-
                     model_response = response.output_messages[0].content
                     messages += [{"role": "assistant", "content": model_response}]
 
                     leaf_logger.info(f"model response: {model_response}")
 
                     continuous = task.task_category == "Subtree"
-                    score_response, parse_usage = await self._parse_model_response(
-                        model_response, continuous=continuous
-                    )
-
-                    parse_completer = self.float_completer if continuous else self.int_completer
-                    judge_token_usage = self._handle_usage(
-                        parse_completer, judge_token_usage, parse_usage
+                    score_response = await self._parse_model_response(
+                        model_response, token_usage, continuous=continuous
                     )
 
                     graded_task_node = GradedTaskNode.from_task(
@@ -600,9 +589,7 @@ class SimpleJudge(Judge):
                         explanation=score_response.explanation,
                         judge_metadata={
                             "full_judge_response": model_response,
-                            "token_usage": judge_token_usage.to_dict()
-                            if judge_token_usage
-                            else None,
+                            "token_usage": token_usage.to_dict(),
                         },
                     )
 
@@ -621,24 +608,35 @@ class SimpleJudge(Judge):
                                 f.write(json.dumps(message) + "\n")
 
                 return graded_task_node
+            except Exception as error:
+                if isinstance(error, openai.RateLimitError) or not token_usage.usage:
+                    raise
+                logger.exception(f"Grading leaf {task.id} failed: {error}")
+                return GradedTaskNode.from_task(
+                    task,
+                    score=0.0,
+                    valid_score=False,
+                    explanation=str(error),
+                    judge_metadata={"token_usage": token_usage.to_dict()},
+                )
             finally:
                 if leaf_std_logger is not None:
                     for handler in leaf_std_logger.handlers:
                         handler.close()
                         leaf_std_logger.removeHandler(handler)
 
-    def _handle_usage(
-        self,
+    @staticmethod
+    async def _completion_with_usage(
         completer: TurnCompleter,
-        existing_usage: TokenUsage | None,
-        incoming_usage: CompletionUsage | None,
-    ) -> TokenUsage | None:
-        if isinstance(completer, OpenAICompletionsTurnCompleter):
-            if existing_usage is None:
-                existing_usage = TokenUsage()
-            existing_usage.add_from_completion(completer.model, incoming_usage)
-
-        return existing_usage
+        conversation: TurnCompleter.RuntimeConversation,
+        token_usage: TokenUsage,
+    ) -> TurnCompleter.Completion:
+        completion = await completer.async_completion(conversation=conversation)
+        if isinstance(completer, OpenAICompletionsTurnCompleter) and isinstance(
+            completion, OpenAICompletionsTurnCompleter.Completion
+        ):
+            token_usage.add_from_completion(completer.model, completion.usage)
+        return completion
 
     @override
     async def grade_subtree(self, task: TaskNode) -> GradedTaskNode:
@@ -664,10 +662,8 @@ class SimpleJudge(Judge):
         return graded_leaf_shim
 
     async def _parse_model_response(
-        self, response: str | None, continuous: bool = False
-    ) -> tuple[
-        ParsedJudgeResponseFloat | ParsedJudgeResponseInt, openai.types.CompletionUsage | None
-    ]:
+        self, response: str | None, token_usage: TokenUsage, continuous: bool = False
+    ) -> ParsedJudgeResponseFloat | ParsedJudgeResponseInt:
         """Parses a model response as a `ParsedJudgeResponse`."""
         if response is None:
             raise ParseError("No response received")
@@ -689,13 +685,7 @@ class SimpleJudge(Judge):
                 ParsedJudgeResponseInt if not continuous else ParsedJudgeResponseFloat
             )
             completer = self.int_completer if not continuous else self.float_completer
-            completion = await completer.async_completion(conversation=messages)
-
-            usage = None
-            if isinstance(completer, OpenAICompletionsTurnCompleter) and isinstance(
-                completion, OpenAICompletionsTurnCompleter.Completion
-            ):
-                usage = completion.usage
+            completion = await self._completion_with_usage(completer, messages, token_usage)
 
             content = completion.output_messages[0].content
             judge_response = ParsedJudgeResponse.model_validate_json(content) if content else None
@@ -705,6 +695,6 @@ class SimpleJudge(Judge):
             elif not (0 <= judge_response.score <= 1):
                 raise ParseError(f"Score is not between 0 and 1: {judge_response.score}")
 
-            return judge_response, usage
+            return judge_response
         except Exception as e:
             raise ParseError(e) from e

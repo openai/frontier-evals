@@ -39,33 +39,38 @@ PaperBench runs in 3 stages:
 
 ## PaperBench Setup
 
-All commands in this README should be run from the [root](./) of the PaperBench project.
-
 ### Installation
 
-Install PaperBench with [uv](https://docs.astral.sh/uv/)
-
-```console
-uv sync
-```
-
-### Get the data
-
-The dataset is stored using [Git-LFS](https://git-lfs.com/) and is intentionally not fetched during the install
-step above. Hydrate it manually and point PaperBench at the hydrated directory:
+Install [uv](https://docs.astral.sh/uv/) and [Git LFS](https://git-lfs.com/). If you don't already have
+a checkout, clone the repository first:
 
 ```console
 git clone https://github.com/openai/frontier-evals.git --filter=blob:none
 cd frontier-evals
-git lfs fetch --include "project/paperbench/data/**" --exclude ""
-git lfs checkout project/paperbench/data
-export PAPERBENCH_DATA_DIR="$(pwd)/project/paperbench/data"  # add to your shell profile
 ```
 
-If you are already working from a full `frontier-evals` clone, you can run the `git lfs fetch` / `git lfs checkout`
-commands from the repository root and skip setting `PAPERBENCH_DATA_DIR` (the default path resolves to
-`<repo>/project/paperbench/data`). When the data is stored elsewhere, set the environment variable to the location
-you hydrated.
+From the root of the `frontier-evals` checkout, enter the PaperBench project and install its dependencies:
+
+```console
+cd project/paperbench
+uv sync
+```
+
+Run the remaining commands from this directory (`project/paperbench`).
+
+### Get the data
+
+The dataset is not pulled by `uv sync`. Run Git LFS from the repository root without leaving the
+PaperBench project directory:
+
+```console
+git -C ../.. lfs install --local
+git -C ../.. lfs fetch --include "project/paperbench/data/**" --exclude ""
+git -C ../.. lfs checkout project/paperbench/data
+```
+
+PaperBench uses the hydrated `project/paperbench/data` directory by default. Set
+`PAPERBENCH_DATA_DIR` only if the hydrated dataset is stored elsewhere.
 
 The JudgeEval tarballs that cannot be redistributed automatically can still be created with:
 

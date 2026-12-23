@@ -59,9 +59,7 @@ class DummySolver(PythonCodingSolver):
             destinations=["run"],
         )
 
-        await computer.check_shell_command(
-            "unzip -q -P 'secretpasswordhere' /app/tests.zip -d /app/tests"
-        )
+        await task.unpack_tests(computer)
 
         res = await computer.send_shell_command("bash -c -i 'user-tool'")
         output = f"bash -c -i 'user-tool'\nExit code: {res.exit_code}\nOutput: {res.output.decode('utf-8')}"
@@ -89,9 +87,7 @@ class DummySolver(PythonCodingSolver):
             ctx_logger.info("Applying gold patch", destinations=["run"])
 
             # Unzip the tests dir containing the patch
-            await computer.check_shell_command(
-                "unzip -q -P 'secretpasswordhere' /app/tests.zip -d /app/tests"
-            )
+            await task.unpack_tests(computer)
 
             await computer.check_shell_command(
                 f"git apply -R /app/tests/issues/{task.issue_id}/bug_reintroduce.patch"

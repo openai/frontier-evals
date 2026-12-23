@@ -259,9 +259,7 @@ class SimpleAgentSolver(PythonCodingSolver):
                                     destinations=["run"],
                                 )
                                 try:
-                                    await computer.check_shell_command(
-                                        "unzip -q -P 'secretpasswordhere' /app/tests.zip -d /app/tests"
-                                    )
+                                    await task.unpack_tests(computer)
                                     await computer.check_shell_command(
                                         "bash -c -i 'user-tool'; exit"
                                     )
@@ -314,7 +312,7 @@ class SimpleAgentSolver(PythonCodingSolver):
                         # Twice, because a tool that overran may still be writing to the directory.
                         if "<user-tool>" in model_response:
                             await computer.send_shell_command("rm -rf /app/tests")
-                            await computer.check_shell_command("rm -rf /app/tests")
+                            await task.remove_tests(computer)
 
                     if execution_output is None or execution_output == "":
                         execution_output = "No output or errors from the code. If you think you're done, send 'DONE' and we will grade your submission. Otherwise, continue working."

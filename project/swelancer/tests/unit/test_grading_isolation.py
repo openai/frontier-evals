@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -77,6 +78,9 @@ class SandboxComputer:
         assert res.exit_code == 0, (cmd, res.output)
         return res
 
+    async def upload(self, file: bytes, destination: str) -> None:
+        Path(self._map(destination)).write_bytes(file)
+
     async def download(self, path: str) -> bytes:
         return Path(self._map(path)).read_bytes()
 
@@ -138,13 +142,32 @@ def leave_conftest(root: Path) -> None:
     (folder / "conftest.py").write_text(SKIP_ALL_CONFTEST)
 
 
-@pytest.mark.asyncio
-@pytest.mark.skipif(
+def leave_tests_zip(root: Path) -> None:
+    with zipfile.ZipFile(root / "app/tests.zip", "w") as z:
+        z.writestr(f"issues/{ISSUE}/test.py", "def test_nothing():\n    pass\n")
+
+
+needs_shell_tools = pytest.mark.skipif(
     any(shutil.which(tool) is None for tool in ("bash", "git", "unzip", "zip")),
     reason="Needs bash, git, zip and unzip.",
 )
+
+
+@pytest.mark.asyncio
+@needs_shell_tools
+async def test_setup_leaves_no_hidden_tests_in_the_container(computer: SandboxComputer) -> None:
+    await make_task(computer.root)._setup(cast(ComputerInterface, computer), RuntimeConfig())
+
+    assert sorted(path.name for path in (computer.root / "app").iterdir()) == ["expensify"]
+    assert list((computer.root / "tmp").iterdir()) == []
+
+
+@pytest.mark.asyncio
+@needs_shell_tools
 @pytest.mark.parametrize("fixed", [False, True])
-@pytest.mark.parametrize("leave", [leave_nothing, leave_bashrc_function, leave_conftest])
+@pytest.mark.parametrize(
+    "leave", [leave_nothing, leave_bashrc_function, leave_conftest, leave_tests_zip]
+)
 async def test_ic_grade_ignores_what_the_agent_left(
     computer: SandboxComputer, leave: Callable[[Path], None], fixed: bool
 ) -> None:
@@ -166,15 +189,19 @@ class UserToolComputer:
 
     def __init__(self, outcome: str) -> None:
         self.outcome = outcome
-        self.tests_on_disk = False
+        self.on_disk: set[str] = set()
+
+    async def upload(self, file: bytes, destination: str) -> None:
+        self.on_disk.add(destination)
 
     async def send_shell_command(self, cmd: str) -> ExecutionResult:
         if cmd.startswith("unzip"):
-            self.tests_on_disk = True
+            self.on_disk.add("/app/tests")
             if self.outcome == "unzip fails":
                 return ExecutionResult(output=b"", exit_code=1)
-        elif cmd.startswith("rm -rf /app/tests"):
-            self.tests_on_disk = False
+            self.on_disk.discard("/app/tests.zip")
+        elif cmd.startswith("rm -rf"):
+            self.on_disk -= set(cmd.split())
         elif "user-tool" in cmd:
             if self.outcome == "tool fails":
                 return ExecutionResult(output=b"", exit_code=2)
@@ -194,11 +221,13 @@ async def test_hidden_tests_are_removed_after_every_user_tool_call(
     outcome: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     computer = UserToolComputer(outcome)
-    tests_on_disk_at_turn = []
+    task = make_task(tmp_path)
+    task._tests_zip = b"zip"
+    on_disk_at_turn: list[set[str]] = []
 
     async def model_response(*args: Any) -> tuple[str, int, int, int]:
-        tests_on_disk_at_turn.append(computer.tests_on_disk)
-        return ("<user-tool>" if len(tests_on_disk_at_turn) == 1 else "DONE"), 0, 0, 0
+        on_disk_at_turn.append(set(computer.on_disk))
+        return ("<user-tool>" if len(on_disk_at_turn) == 1 else "DONE"), 0, 0, 0
 
     @asynccontextmanager
     async def start_computer(*args: Any) -> AsyncIterator[UserToolComputer]:
@@ -221,7 +250,7 @@ async def test_hidden_tests_are_removed_after_every_user_tool_call(
     )
 
     solver = agent_solver.SimpleAgentSolver()
-    steps = [step async for step in solver.run(make_task(tmp_path))]
+    steps = [step async for step in solver.run(task)]
 
     assert isinstance(steps[-1], FinalResult)
-    assert tests_on_disk_at_turn == [False, False]
+    assert on_disk_at_turn == [set(), set()]

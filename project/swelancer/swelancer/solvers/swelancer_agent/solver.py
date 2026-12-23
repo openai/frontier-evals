@@ -270,8 +270,6 @@ class SimpleAgentSolver(PythonCodingSolver):
                                     )
                                 except Exception as e:
                                     execution_output = f"Error: {e}"
-                                await computer.send_shell_command("rm -rf /app/tests")
-                                await computer.send_shell_command("rm -rf /app/tests")
                             elif model_response.lower() == "done":
                                 break
                             else:
@@ -311,6 +309,12 @@ class SimpleAgentSolver(PythonCodingSolver):
                             "Agent code timed out",
                             destinations=["run"],
                         )
+                    finally:
+                        # Outside the timeout above, so the tests are also removed when it fires.
+                        # Twice, because a tool that overran may still be writing to the directory.
+                        if "<user-tool>" in model_response:
+                            await computer.send_shell_command("rm -rf /app/tests")
+                            await computer.check_shell_command("rm -rf /app/tests")
 
                     if execution_output is None or execution_output == "":
                         execution_output = "No output or errors from the code. If you think you're done, send 'DONE' and we will grade your submission. Otherwise, continue working."

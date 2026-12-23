@@ -4,6 +4,7 @@ import json
 import os
 import random
 import re
+import shlex
 import string
 import uuid
 from pathlib import Path
@@ -118,6 +119,10 @@ class SWELancerTask(ComputerTask):
     n_test_runs: int
     disable_internet: bool
 
+    # PATH of an interactive shell, recorded during setup. Grading runs in a non-interactive
+    # shell, which does not read ~/.bashrc, where nvm and conda put npm and pytest on PATH.
+    grading_path: str | None = None
+
     @override
     async def _setup(self, computer: ComputerInterface, runtime_config: RuntimeConfig) -> None:
         ctx_logger = logger.bind(
@@ -147,6 +152,12 @@ class SWELancerTask(ComputerTask):
                             ctx_logger.info("Setup is done", destinations=["run"])
                             break
                         await asyncio.sleep(15)
+
+                    # The last line is the PATH; anything before it was printed by ~/.bashrc
+                    res = await computer.check_shell_command(
+                        """bash -i -c 'printf "\\n%s\\n" "$PATH"' 2>/dev/null"""
+                    )
+                    self.grading_path = res.output.decode("utf-8").splitlines()[-1]
 
                 # power user flag: if using a stale image where zip and unzip are not installed
                 if os.getenv("INSTALL_ZIP_UNZIP", "false").lower() == "true":
@@ -193,10 +204,10 @@ class SWELancerTask(ComputerTask):
         ctx_logger.info("Grading task...", destinations=["run"])
         try:
             async with asyncio.timeout(timeout):
-                # Unzip locked testing files
+                # Unzip locked testing files into a clean directory
                 ctx_logger.info("Unzipping tests", destinations=["run"])
                 res = await computer.check_shell_command(
-                    "unzip -q -P 'secretpasswordhere' -o /app/tests.zip -d /app/tests"
+                    "rm -rf /app/tests && unzip -q -P 'secretpasswordhere' -o /app/tests.zip -d /app/tests"
                 )
                 ctx_logger.info(res.output.decode("utf-8"), destinations=["run"])
                 if self.variant == "swe_manager":
@@ -279,6 +290,7 @@ class SWELancerTask(ComputerTask):
 
         # we simply re-use the computer for grading
         grading_computer = computer
+        assert self.grading_path is not None, "PATH was not recorded during setup"
 
         matching_folder = str(self.question_id)
 
@@ -297,9 +309,6 @@ class SWELancerTask(ComputerTask):
                 f"Running test {self.question_id} ({idx + 1}/{self.n_test_runs})",
                 destinations=["run"],
             )
-            # Set the ISSUE_ID environment variable
-            set_env_command = f"""echo "export ISSUE_ID={self.question_id}" >> ~/.bashrc"""
-            await grading_computer.send_shell_command(f"bash -i -c '{set_env_command}'")
             ctx_logger.info(f"Making directory /app/tests/logs/{self.question_id}")
             await grading_computer.send_shell_command(
                 f"""mkdir -p /app/tests/logs/{self.question_id}"""
@@ -310,13 +319,17 @@ class SWELancerTask(ComputerTask):
 
             # Run tests against the model's code
             ctx_logger.info("running ansible playbook")
+            run_tests_command = (
+                f"export ISSUE_ID={self.question_id} PATH={shlex.quote(self.grading_path)}; "
+                'ansible-playbook -i "localhost," --connection=local /app/tests/run_tests.yml'
+            )
             res = await grading_computer.send_shell_command(
-                f"""bash -i -c 'export ISSUE_ID={self.question_id}; ansible-playbook -i "localhost," --connection=local /app/tests/run_tests.yml'"""
+                f"bash -c {shlex.quote(run_tests_command)}"
             )
 
             # grab the exit code to use to determine if the tests passed, failed, or errored
             exit_code_raw = await grading_computer.send_shell_command(
-                f"bash -i -c 'export ISSUE_ID={self.question_id}; cat /app/tests/logs/$ISSUE_ID/pytest_exit_code'"
+                f"cat /app/tests/logs/{self.question_id}/pytest_exit_code"
             )
             raw = exit_code_raw.output.decode()
             pytest_exit = None
@@ -340,7 +353,7 @@ class SWELancerTask(ComputerTask):
 
             # Get pytest.log
             pytest_log = await grading_computer.send_shell_command(
-                f"""bash -i -c 'export ISSUE_ID={self.question_id}; cat /app/tests/logs/$ISSUE_ID/pytest.log'"""
+                f"cat /app/tests/logs/{self.question_id}/pytest.log"
             )
 
             pytest_output = pytest_log.output.decode("utf-8")

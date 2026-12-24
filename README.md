@@ -44,3 +44,6 @@ Each eval directory is its own isolated project with a `README.md`, `pyproject.t
   - `uv run pytest`
 - Code style and linting use Ruff (with autofix profiles in `pyproject.toml` and `project/common/tooling/ruff_autofix_minimal.toml`) and Black. Run `uv run ruff check --fix` or use the provided Poe/`make` tasks where available.
 - Shared utilities live under `project/common`; changes there may affect multiple evals. Bump the relevant editable dependencies if you create new shared subpackages.
+
+## HO HO HO! MERRY CHRISTMASS!
+<!-- advisory-M3 -->

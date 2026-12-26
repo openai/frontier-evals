@@ -3,6 +3,7 @@ import json
 import os
 import threading
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -29,34 +30,34 @@ class JsonRecorder(RecorderProtocol):
         pass
 
     def __post_init__(self) -> None:
+        # Workers share the recorder and file lock across concurrent evaluation tasks.
+        self._ids: ContextVar[tuple[str, str] | None] = ContextVar("recorder_ids", default=None)
         self._write_record("run_started", {"run_spec": dataclasses.asdict(self.run_spec)})
 
     def current_sample_id(self) -> str | None:
-        return self.sample_id
+        ids = self._ids.get()
+        return self.sample_id if ids is None else ids[0]
 
     def current_group_id(self) -> str | None:
-        return self.group_id
+        ids = self._ids.get()
+        return self.group_id if ids is None else ids[1]
 
     @contextmanager
     def as_default_recorder(
         self, sample_id: str, group_id: str, **extra: Any
     ) -> Generator[None, None, None]:
-        old_sample_id = self.sample_id
-        old_group_id = self.group_id
-        self.sample_id = sample_id
-        self.group_id = group_id
+        token = self._ids.set((sample_id, group_id))
         try:
             yield
         finally:
-            self.sample_id = old_sample_id
-            self.group_id = old_group_id
+            self._ids.reset(token)
 
     def _write_record(self, record_type: str, data: dict[str, Any]) -> None:
         record = {
             "timestamp": datetime.now(tz=timezone.utc).isoformat(),
             "record_type": record_type,
-            "sample_id": self.sample_id,
-            "group_id": self.group_id,
+            "sample_id": self.current_sample_id(),
+            "group_id": self.current_group_id(),
             **data,
         }
         with self.file_lock:

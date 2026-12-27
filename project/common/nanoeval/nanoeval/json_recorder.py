@@ -34,6 +34,16 @@ class JsonRecorder(RecorderProtocol):
         self._ids: ContextVar[tuple[str, str] | None] = ContextVar("recorder_ids", default=None)
         self._write_record("run_started", {"run_spec": dataclasses.asdict(self.run_spec)})
 
+    def __getstate__(self) -> dict[str, Any]:
+        # Task-local IDs are transient and ContextVar cannot be pickled by dill.
+        state = vars(self).copy()
+        state.pop("_ids")
+        return state
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        vars(self).update(state)
+        self._ids = ContextVar("recorder_ids", default=None)
+
     def current_sample_id(self) -> str | None:
         ids = self._ids.get()
         return self.sample_id if ids is None else ids[0]

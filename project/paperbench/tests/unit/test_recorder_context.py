@@ -1,6 +1,8 @@
 import asyncio
 import json
 
+import dill
+
 from nanoeval.json_recorder import JsonRecorder
 from nanoeval.library_config import get_library_config, set_library_config
 from nanoeval.recorder import get_recorder, set_default_recorder
@@ -32,6 +34,9 @@ def test_overlapping_papers_keep_their_attempt_ids(tmp_path) -> None:
         run_spec=BasicRunSpec(run_id="run", run_set_id="run-set"),
         filename=path,
     )
+
+    # nanoeval stores the recorder in SQLite before dispatching any tasks.
+    recorder = dill.loads(dill.dumps(recorder))
 
     async def overlap() -> None:
         entered = asyncio.Event()

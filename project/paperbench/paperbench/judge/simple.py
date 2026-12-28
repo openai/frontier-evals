@@ -374,7 +374,6 @@ class SimpleJudge(Judge):
         task: TaskNode,
         max_files: int | None = 10,
     ) -> str:
-        leaf_logger = self.get_logger(task)
         """
         Returns the relevant files for judging the task.
         For everything except results analysis nodes:
@@ -386,7 +385,13 @@ class SimpleJudge(Judge):
             were touched (modified or created) during the reproduce.sh execution
             Context window is handled in the same way as above
         """
-        tree_structure = self.tree_structures[task.task_category or "Subtree"]
+        category = task.task_category or "Subtree"
+        max_tokens = self.avail_context_lens[category] - 2000  # Reserve a 2k buffer.
+        if max_tokens <= 0:
+            return ""
+
+        leaf_logger = self.get_logger(task)
+        tree_structure = self.tree_structures[category]
 
         messages: list[ChatCompletionMessageParam] = [
             {
@@ -419,9 +424,6 @@ class SimpleJudge(Judge):
         selected_files_tokens = []
         num_files = 0
         total_tokens = 0
-        max_tokens = (
-            self.avail_context_lens[task.task_category or "Subtree"] - 2000
-        )  # Buffer of 2k tokens
 
         file_content_tasks = [
             read_file_content(

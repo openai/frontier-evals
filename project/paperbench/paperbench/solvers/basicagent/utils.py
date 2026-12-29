@@ -38,7 +38,8 @@ async def cancel_async_task(async_task: asyncio.Task[Any] | None, pb_task: PBTas
     """Cancel *async_task* and wait for it to finish.
 
     Any exception other than ``asyncio.CancelledError`` raised by the task is
-    logged.
+    logged. If the caller is cancelled while waiting, wait for *async_task* to
+    finish cancelling before propagating the caller's ``asyncio.CancelledError``.
     """
     if async_task is None or async_task.done():
         return
@@ -50,12 +51,27 @@ async def cancel_async_task(async_task: asyncio.Task[Any] | None, pb_task: PBTas
         destinations=["run"],
     )
     async_task.cancel()
-    try:
-        await asyncio.shield(async_task)
-    except asyncio.CancelledError:
-        pass
-    except Exception as e:  # pragma: no cover - exercised in tests
-        ctx_logger.exception(f"Task failed with error: {e}")
+    self_cancelled: asyncio.CancelledError | None = None
+    while not async_task.done():
+        shielded = asyncio.shield(async_task)
+        try:
+            await asyncio.wait([shielded])
+        except asyncio.CancelledError as ex:
+            self_cancelled = ex
+        finally:
+            if shielded.done() and not shielded.cancelled() and not shielded.exception():
+                shielded.result()
+
+    if not async_task.cancelled():
+        exc = async_task.exception()
+        if exc is not None:
+            if isinstance(exc, Exception):
+                ctx_logger.error(f"Task failed with error: {exc}", exc_info=exc)
+            else:
+                raise exc
+
+    if self_cancelled is not None:
+        raise self_cancelled from None
 
 
 def format_progress_time(time: float, pad_hours: bool = True) -> str:

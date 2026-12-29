@@ -280,9 +280,12 @@ class BasicAgentSolver(BasePBSolver):
             ctx_logger.info(
                 f"Agent run cancelled after {time.time() - start_time} seconds: {e}",
             )
+            raise
         finally:
-            await cancel_async_task(async_task=agent_task, pb_task=task)
-            await cancel_async_task(async_task=light_periodic_upload_task, pb_task=task)
+            try:
+                await cancel_async_task(async_task=agent_task, pb_task=task)
+            finally:
+                await cancel_async_task(async_task=light_periodic_upload_task, pb_task=task)
 
         # one last upload
         await upload_heavy_logs(

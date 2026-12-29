@@ -421,8 +421,8 @@ class BaseAlcatrazCluster(ABC):
             logger.info("Started new container! Container name: %s", ctr.name)
 
             return host_port_leases, ctr
-        except Exception:
-            # Free the ports if we fail to start the container.
+        except BaseException:
+            # Free the ports if we fail to start the container (including cancellation).
             stack.__exit__(*sys.exc_info())
             raise
 
@@ -735,16 +735,23 @@ class BaseAlcatrazCluster(ABC):
     async def _stop(self) -> None:
         # Close kernel -> jupyter connections and destroy the zmq context to prevent
         # sockets from being leaked
-        logger.info("Shutting down %s", self.container_group_name)
+        logger.info("Shutting down %s", getattr(self, "container_group_name", "<uninitialized>"))
         # Release exit stack resources
         await self._exit_stack.aclose()
 
     async def __aenter__(self) -> Self:
         try:
             await self._start()
-        except Exception:
-            # if an exception is thrown in __aenter__, __aexit__ won't run
-            await self.__aexit__(*sys.exc_info())
+        except BaseException:
+            # if an exception (including CancelledError) is thrown in __aenter__, __aexit__ won't run
+            exc_info = sys.exc_info()
+            cleanup_task: asyncio.Task[None] = asyncio.create_task(self.__aexit__(*exc_info))
+            while not cleanup_task.done():
+                try:
+                    await asyncio.shield(cleanup_task)
+                except asyncio.CancelledError:
+                    pass
+            cleanup_task.result()
             raise
         return self
 

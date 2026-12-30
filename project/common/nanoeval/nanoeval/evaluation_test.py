@@ -13,10 +13,36 @@ import chz
 import nanoeval
 import nanoeval._db as db
 from nanoeval.asyncio_utils import cancel_task
-from nanoeval.evaluation import EvalSpec, RolloutSystemError, RunnerArgs, Task
+from nanoeval.evaluation import (
+    EvalSpec,
+    RolloutSystemError,
+    RunnerArgs,
+    Task,
+    _create_clean_results,
+)
 from nanoeval.examples._gpqa import GPQAEval
 from nanoeval.setup import global_exit_stack
 from nanoeval.solvers.mcq import Answer, MCQSolver, MCQTask, MockSolver
+
+
+def test_clean_results_preserve_attempt_order_and_first_result_on_ties() -> None:
+    first = Task(question_id="a", attempt_id=0)
+    second = Task(question_id="b", attempt_id=0)
+    another_attempt = Task(question_id="a", attempt_id=1)
+    latest = Task(question_id="a", attempt_id=0, retry_idx=2)
+    late_arrival = Task(question_id="a", attempt_id=0, retry_idx=1)
+
+    assert _create_clean_results([]) == []
+    assert _create_clean_results(
+        [
+            (first, "initial"),
+            (second, "other question"),
+            (another_attempt, "other attempt"),
+            (latest, "winner"),
+            (late_arrival, "stale"),
+            (latest, "duplicate"),
+        ]
+    ) == [(latest, "winner"), (second, "other question"), (another_attempt, "other attempt")]
 
 
 @pytest.mark.asyncio
